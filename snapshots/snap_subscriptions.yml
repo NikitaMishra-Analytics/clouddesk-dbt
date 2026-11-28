@@ -1,9 +1,12 @@
 snapshots:
   - name: snap_subscriptions
-    description: SCD Type 2 history of subscriptions (plan, seats, mrr, status).
+    description: >
+      SCD Type 2 history of subscriptions (plan, seats, mrr, status). Uses the check strategy
+      because updated_at is unreliable: 8 of 70 subscriptions have updated_at earlier than
+      started_at (see tests/assert_subscription_updated_not_before_start.sql).
     relation: ref('stg_subscriptions')
     config:
       schema: snapshots
       unique_key: subscription_id
-      strategy: timestamp
-      updated_at: updated_at
+      strategy: check
+      check_cols: ['plan_name', 'seats', 'mrr', 'subscription_status']

@@ -1,5 +1,7 @@
 version: 2
 
+# Primary-key tests live once per entity in _stg_models.yml. Staging is a one-to-one
+# cast of each source, so repeating them here would run the same check twice.
 sources:
   - name: clouddesk
     description: Raw CloudDesk SaaS tables loaded from CSV into BigQuery.
@@ -7,21 +9,9 @@ sources:
     tables:
       - name: accounts
         identifier: mp2_accounts
-        columns:
-          - name: account_id
-            data_tests: [unique, not_null]
       - name: subscriptions
         identifier: mp2_subscriptions
-        columns:
-          - name: subscription_id
-            data_tests: [unique, not_null]
       - name: users
         identifier: mp2_users
-        columns:
-          - name: user_id
-            data_tests: [unique, not_null]
       - name: tickets
         identifier: mp2_tickets
-        columns:
-          - name: ticket_id
-            data_tests: [unique, not_null]

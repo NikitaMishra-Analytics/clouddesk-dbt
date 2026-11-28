@@ -2,7 +2,7 @@ version: 2
 
 models:
   - name: int_tickets_enriched
-    description: Tickets joined to account attributes, with opened/closed dates and resolution time in hours.
+    description: Tickets with opened/closed dates, resolution time in hours, and account age at open (joined to accounts for signup_date).
     columns:
       - name: ticket_id
         data_tests:

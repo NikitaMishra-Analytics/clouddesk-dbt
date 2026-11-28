@@ -7,22 +7,29 @@ models:
       - name: ticket_id
         data_tests:
           # UNIQUE + NOT_NULL: protects the fact table's grain (one row per ticket).
+          # WHAT BREAKS: a duplicated ticket would push fct_tickets above 600 rows,
+          # double-counting it in tickets-per-month totals via dim_date and pulling
+          # average resolution_hours toward its value.
           - unique
           - not_null
       - name: account_id
         data_tests:
           - not_null
           # RELATIONSHIPS: every fact row must find its account in dim_account.
-          # If not, BI joins would drop tickets or show them as "unknown company".
+          # WHAT BREAKS: an inner join from fct_tickets to dim_account in BI would drop the
+          # ticket, so ticket counts by industry or region would fall below 600.
           - relationships:
               arguments:
                 to: ref('dim_account')
                 field: account_id
       - name: opened_date_key
         data_tests:
+          # NOT_NULL: the key comes from a safe_cast timestamp, so a malformed opened_at
+          # becomes null silently, and the relationships test below ignores nulls.
+          # WHAT BREAKS: that ticket would drop out of every join to dim_date, so
+          # tickets-per-month totals would fall below 600 without any error.
           - not_null
-          # RELATIONSHIPS: every ticket's open date must exist in dim_date, otherwise
-          # tickets-per-month or weekday trends would be missing those tickets.
+          # RELATIONSHIPS: every non-null open date must exist in dim_date.
           - relationships:
               arguments:
                 to: ref('dim_date')
@@ -30,23 +37,27 @@ models:
       - name: closed_date_key
         description: Null for open tickets.
         data_tests:
+          # RELATIONSHIPS: relationships tests skip nulls, so only real close dates are checked.
+          # WHAT BREAKS: a close date past the end of dim_date would drop the ticket from
+          # closed-per-month counts.
           - relationships:
               arguments:
                 to: ref('dim_date')
                 field: date_key
 
   - name: dim_account
-    description: Account dimension with subscription and user rollups.
+    description: Account dimension with subscription and user rollups, and a flag for accounts whose active MRR is incomplete.
     columns:
       - name: account_id
         data_tests:
-          # UNIQUE: a dimension must have one row per key, or joining the fact
-          # to it would duplicate tickets.
+          # UNIQUE: a dimension must have one row per key.
+          # WHAT BREAKS: joining fct_tickets to dim_account would duplicate that account's
+          # tickets and double its active_mrr in revenue totals.
           - unique
           - not_null
 
   - name: dim_date
-    description: Calendar dimension covering the ticket date range.
+    description: Calendar dimension from the earliest account signup to the latest ticket date.
     columns:
       - name: date_key
         data_tests:

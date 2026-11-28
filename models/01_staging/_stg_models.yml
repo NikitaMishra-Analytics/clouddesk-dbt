@@ -1,46 +1,53 @@
 version: 2
 
-# ANNOTATED TESTS - STAGING LAYER
-# Each test says WHY it matters for CloudDesk and WHAT BREAKS downstream if it fails.
-
 models:
   - name: stg_accounts
-    description: One row per account. Missing industry/region filled with 'Unknown'.
+    description: One row per account. Missing industry filled with 'Unknown'; region NA (North America) kept as is.
     columns:
       - name: account_id
         data_tests:
           # UNIQUE: account_id is the key every other table joins to.
-          # If an account appeared twice, every ticket/user/subscription for it would be
-          # duplicated in the joins, so ticket counts and MRR in dim_account would double.
+          # WHAT BREAKS: the left join in int_tickets_enriched would duplicate that account's
+          # tickets in fct_tickets, inflating the 600-row ticket count, and dim_account would
+          # hold two rows for the account, doubling its active_mrr in any revenue total.
           - unique
-          # NOT_NULL: a null account_id is an account nobody can link to.
-          # Tickets and subscriptions for it would drop out of dim_account and fct_tickets.
           - not_null
+      - name: region
+        data_tests:
+          # ACCEPTED_VALUES: 17 of 60 accounts have region 'NA' (North America), a value many
+          # CSV loaders read as null.
+          # WHAT BREAKS: if 'NA' were nulled on load, stg_accounts would relabel those 17
+          # accounts 'Unknown', and dim_account would report no North American customers at all.
+          - accepted_values:
+              arguments:
+                values: ['NA', 'EMEA', 'APAC', 'LATAM']
 
   - name: stg_subscriptions
     description: One row per subscription. Status lower-cased; 99999 MRR placeholders nulled and flagged.
     columns:
       - name: subscription_id
         data_tests:
-          # UNIQUE + NOT_NULL: subscription_id is the unique_key of the SCD2 snapshot.
-          # Duplicates or nulls would make dbt snapshot fail or record false history rows.
           - unique
+          # NOT_NULL: subscription_id is the unique key of snap_subscriptions.
+          # WHAT BREAKS: a null key cannot be matched on later snapshot runs, so each run would
+          # insert another current row for that subscription in snap_subscriptions,
+          # double-counting its MRR in any current-state query.
           - not_null
       - name: account_id
         data_tests:
           - not_null
           # RELATIONSHIPS: every subscription must belong to a real account.
-          # An orphan subscription's MRR would be silently lost when int_account_summary
-          # joins to accounts, so total revenue in dim_account would be understated.
+          # WHAT BREAKS: int_account_summary rolls up from accounts with a left join, so an
+          # orphan subscription is silently dropped and its MRR is missing from dim_account.active_mrr.
           - relationships:
               arguments:
                 to: ref('stg_accounts')
                 field: account_id
       - name: subscription_status
         data_tests:
-          # ACCEPTED_VALUES: raw status mixes 'active', 'Active' and 'churned'.
-          # int_account_summary counts revenue only WHERE status = 'active'; any 'Active'
-          # row that slipped through would be skipped, under-reporting active MRR.
+          # ACCEPTED_VALUES: raw status mixes active, Active and churned.
+          # WHAT BREAKS: int_account_summary sums MRR only where status = 'active', so a missed
+          # 'Active' row (20 in the raw data) would under-report active_mrr in dim_account.
           - accepted_values:
               arguments:
                 values: ['active', 'churned']
@@ -54,23 +61,24 @@ models:
           - not_null
       - name: email
         data_tests:
-          # UNIQUE: email identifies a person for login and support contact.
-          # A duplicate email means one person counted as two users, inflating
-          # user_count per account and breaking any email-based lookup.
+          # UNIQUE: in CloudDesk an email is a single login identity, so one address cannot
+          # belong to two user records, even across accounts.
+          # WHAT BREAKS: one person would be counted twice in dim_account.user_count.
           - unique
           - not_null
       - name: account_id
         data_tests:
-          # RELATIONSHIPS: a user tied to a non-existent account would vanish from
-          # user_count in dim_account.
+          # RELATIONSHIPS: an orphan user is dropped by the left join from accounts in
+          # int_account_summary, under-counting dim_account.user_count.
           - relationships:
               arguments:
                 to: ref('stg_accounts')
                 field: account_id
       - name: user_role
         data_tests:
-          # ACCEPTED_VALUES: raw role has 'admin' and 'Admin'. admin_user_count filters
-          # on 'admin', so any un-cleaned 'Admin' would be missed and admins undercounted.
+          # ACCEPTED_VALUES: raw role mixes admin (75) and Admin (74).
+          # WHAT BREAKS: admin_user_count filters on 'admin', so dim_account.admin_user_count
+          # would miss the 74 'Admin' users if casing were not fixed.
           - accepted_values:
               arguments:
                 values: ['admin', 'member', 'viewer']
@@ -80,40 +88,39 @@ models:
     columns:
       - name: ticket_id
         data_tests:
-          # UNIQUE + NOT_NULL: ticket_id is the grain of fct_tickets (one row per ticket).
-          # Duplicates would double-count tickets and distort support workload metrics.
           - unique
           - not_null
       - name: account_id
         data_tests:
-          # RELATIONSHIPS: a ticket from an unknown account could not be joined to
-          # dim_account, so it would show no company, industry or region in reports.
+          # RELATIONSHIPS: an orphan ticket keeps a null signup_date after the left join in
+          # int_tickets_enriched, so its is_onboarding_ticket flag in fct_tickets is wrong.
           - relationships:
               arguments:
                 to: ref('stg_accounts')
                 field: account_id
       - name: priority
         data_tests:
-          # ACCEPTED_VALUES: raw priority mixes 'High', 'high' and 'URGENT'.
-          # Without one consistent spelling, a "tickets by priority" report would split
-          # high-priority tickets across several groups and hide the real number.
+          # ACCEPTED_VALUES: raw priority mixes High, high and URGENT.
+          # WHAT BREAKS: counting fct_tickets by priority would split high and High into
+          # separate groups, under-reporting each priority's true ticket count.
           - accepted_values:
               arguments:
                 values: ['low', 'medium', 'high', 'urgent']
       - name: ticket_status
         data_tests:
-          # ACCEPTED_VALUES: raw status has 'closed' and 'Closed'. Open vs closed
-          # backlog counts would be wrong if the casing were not standardised.
+          # ACCEPTED_VALUES: raw status mixes closed and Closed.
+          # WHAT BREAKS: an unexpected status would break the closed/resolved filter used by
+          # the not_null test on closed_at below, letting bad close times through.
           - accepted_values:
               arguments:
                 values: ['open', 'closed', 'resolved']
       - name: closed_at
         description: Null is expected for open tickets, so not_null is only enforced on closed/resolved ones.
         data_tests:
-          # NOT_NULL (with a WHERE filter): about 28% of tickets are still open, so a null
-          # closed_at is normal for them and is NOT a defect. But a closed or resolved
-          # ticket with no closed_at would give a null resolution_hours in fct_tickets
-          # and silently drop out of average resolution time.
+          # NOT_NULL (where status is not open): 170 of 600 tickets are open and correctly have
+          # no close time, but a closed or resolved ticket must have one.
+          # WHAT BREAKS: a closed ticket with no closed_at gets a null resolution_hours in
+          # fct_tickets and silently drops out of average resolution time.
           - not_null:
               config:
                 where: "ticket_status != 'open'"

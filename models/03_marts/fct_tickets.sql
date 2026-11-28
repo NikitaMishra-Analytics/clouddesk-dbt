@@ -10,5 +10,7 @@ select
     category,
     ticket_status,
     is_closed,
+    account_age_days_at_open,
+    is_onboarding_ticket,
     resolution_hours
 from {{ ref('int_tickets_enriched') }}

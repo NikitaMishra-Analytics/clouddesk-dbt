@@ -1,9 +1,14 @@
 with bounds as (
 
+    -- starts at the earliest account signup (2022) rather than the first ticket (2024),
+    -- so the calendar can also serve dim_account.signup_date
     select
-        min(opened_date)                          as min_date,
-        max(coalesce(closed_date, opened_date))   as max_date
-    from {{ ref('int_tickets_enriched') }}
+        least(
+            (select min(opened_date) from {{ ref('int_tickets_enriched') }}),
+            (select min(signup_date) from {{ ref('int_account_summary') }})
+        )                                                                   as min_date,
+        (select max(coalesce(closed_date, opened_date))
+           from {{ ref('int_tickets_enriched') }})                          as max_date
 
 ),
 
