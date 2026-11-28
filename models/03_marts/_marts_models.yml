@@ -1,0 +1,54 @@
+version: 2
+
+models:
+  - name: fct_tickets
+    description: Fact table, one row per support ticket.
+    columns:
+      - name: ticket_id
+        data_tests:
+          # UNIQUE + NOT_NULL: protects the fact table's grain (one row per ticket).
+          - unique
+          - not_null
+      - name: account_id
+        data_tests:
+          - not_null
+          # RELATIONSHIPS: every fact row must find its account in dim_account.
+          # If not, BI joins would drop tickets or show them as "unknown company".
+          - relationships:
+              arguments:
+                to: ref('dim_account')
+                field: account_id
+      - name: opened_date_key
+        data_tests:
+          - not_null
+          # RELATIONSHIPS: every ticket's open date must exist in dim_date, otherwise
+          # tickets-per-month or weekday trends would be missing those tickets.
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: closed_date_key
+        description: Null for open tickets.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+  - name: dim_account
+    description: Account dimension with subscription and user rollups.
+    columns:
+      - name: account_id
+        data_tests:
+          # UNIQUE: a dimension must have one row per key, or joining the fact
+          # to it would duplicate tickets.
+          - unique
+          - not_null
+
+  - name: dim_date
+    description: Calendar dimension covering the ticket date range.
+    columns:
+      - name: date_key
+        data_tests:
+          - unique
+          - not_null

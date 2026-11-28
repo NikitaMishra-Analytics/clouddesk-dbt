@@ -1,0 +1,9 @@
+snapshots:
+  - name: snap_subscriptions
+    description: SCD Type 2 history of subscriptions (plan, seats, mrr, status).
+    relation: ref('stg_subscriptions')
+    config:
+      schema: snapshots
+      unique_key: subscription_id
+      strategy: timestamp
+      updated_at: updated_at

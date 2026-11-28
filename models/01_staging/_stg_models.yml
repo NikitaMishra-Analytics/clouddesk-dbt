@@ -1,0 +1,119 @@
+version: 2
+
+# ANNOTATED TESTS - STAGING LAYER
+# Each test says WHY it matters for CloudDesk and WHAT BREAKS downstream if it fails.
+
+models:
+  - name: stg_accounts
+    description: One row per account. Missing industry/region filled with 'Unknown'.
+    columns:
+      - name: account_id
+        data_tests:
+          # UNIQUE: account_id is the key every other table joins to.
+          # If an account appeared twice, every ticket/user/subscription for it would be
+          # duplicated in the joins, so ticket counts and MRR in dim_account would double.
+          - unique
+          # NOT_NULL: a null account_id is an account nobody can link to.
+          # Tickets and subscriptions for it would drop out of dim_account and fct_tickets.
+          - not_null
+
+  - name: stg_subscriptions
+    description: One row per subscription. Status lower-cased; 99999 MRR placeholders nulled and flagged.
+    columns:
+      - name: subscription_id
+        data_tests:
+          # UNIQUE + NOT_NULL: subscription_id is the unique_key of the SCD2 snapshot.
+          # Duplicates or nulls would make dbt snapshot fail or record false history rows.
+          - unique
+          - not_null
+      - name: account_id
+        data_tests:
+          - not_null
+          # RELATIONSHIPS: every subscription must belong to a real account.
+          # An orphan subscription's MRR would be silently lost when int_account_summary
+          # joins to accounts, so total revenue in dim_account would be understated.
+          - relationships:
+              arguments:
+                to: ref('stg_accounts')
+                field: account_id
+      - name: subscription_status
+        data_tests:
+          # ACCEPTED_VALUES: raw status mixes 'active', 'Active' and 'churned'.
+          # int_account_summary counts revenue only WHERE status = 'active'; any 'Active'
+          # row that slipped through would be skipped, under-reporting active MRR.
+          - accepted_values:
+              arguments:
+                values: ['active', 'churned']
+
+  - name: stg_users
+    description: One row per user. Email and role standardised to lower case.
+    columns:
+      - name: user_id
+        data_tests:
+          - unique
+          - not_null
+      - name: email
+        data_tests:
+          # UNIQUE: email identifies a person for login and support contact.
+          # A duplicate email means one person counted as two users, inflating
+          # user_count per account and breaking any email-based lookup.
+          - unique
+          - not_null
+      - name: account_id
+        data_tests:
+          # RELATIONSHIPS: a user tied to a non-existent account would vanish from
+          # user_count in dim_account.
+          - relationships:
+              arguments:
+                to: ref('stg_accounts')
+                field: account_id
+      - name: user_role
+        data_tests:
+          # ACCEPTED_VALUES: raw role has 'admin' and 'Admin'. admin_user_count filters
+          # on 'admin', so any un-cleaned 'Admin' would be missed and admins undercounted.
+          - accepted_values:
+              arguments:
+                values: ['admin', 'member', 'viewer']
+
+  - name: stg_tickets
+    description: One row per support ticket. Priority and status lower-cased.
+    columns:
+      - name: ticket_id
+        data_tests:
+          # UNIQUE + NOT_NULL: ticket_id is the grain of fct_tickets (one row per ticket).
+          # Duplicates would double-count tickets and distort support workload metrics.
+          - unique
+          - not_null
+      - name: account_id
+        data_tests:
+          # RELATIONSHIPS: a ticket from an unknown account could not be joined to
+          # dim_account, so it would show no company, industry or region in reports.
+          - relationships:
+              arguments:
+                to: ref('stg_accounts')
+                field: account_id
+      - name: priority
+        data_tests:
+          # ACCEPTED_VALUES: raw priority mixes 'High', 'high' and 'URGENT'.
+          # Without one consistent spelling, a "tickets by priority" report would split
+          # high-priority tickets across several groups and hide the real number.
+          - accepted_values:
+              arguments:
+                values: ['low', 'medium', 'high', 'urgent']
+      - name: ticket_status
+        data_tests:
+          # ACCEPTED_VALUES: raw status has 'closed' and 'Closed'. Open vs closed
+          # backlog counts would be wrong if the casing were not standardised.
+          - accepted_values:
+              arguments:
+                values: ['open', 'closed', 'resolved']
+      - name: closed_at
+        description: Null is expected for open tickets, so not_null is only enforced on closed/resolved ones.
+        data_tests:
+          # NOT_NULL (with a WHERE filter): about 28% of tickets are still open, so a null
+          # closed_at is normal for them and is NOT a defect. But a closed or resolved
+          # ticket with no closed_at would give a null resolution_hours in fct_tickets
+          # and silently drop out of average resolution time.
+          - not_null:
+              config:
+                where: "ticket_status != 'open'"

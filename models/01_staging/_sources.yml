@@ -1,0 +1,27 @@
+version: 2
+
+sources:
+  - name: clouddesk
+    description: Raw CloudDesk SaaS tables loaded from CSV into BigQuery.
+    schema: clouddesk_raw
+    tables:
+      - name: accounts
+        identifier: mp2_accounts
+        columns:
+          - name: account_id
+            data_tests: [unique, not_null]
+      - name: subscriptions
+        identifier: mp2_subscriptions
+        columns:
+          - name: subscription_id
+            data_tests: [unique, not_null]
+      - name: users
+        identifier: mp2_users
+        columns:
+          - name: user_id
+            data_tests: [unique, not_null]
+      - name: tickets
+        identifier: mp2_tickets
+        columns:
+          - name: ticket_id
+            data_tests: [unique, not_null]
