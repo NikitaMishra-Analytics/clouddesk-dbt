@@ -1,5 +1,7 @@
 # CloudDesk dbt Project (ALY 6600 Mini-Project 2)
 
+**Author:** Nikita Mishra, ALY 6600, Northeastern University
+
 A three-layer ELT project built with dbt on Google BigQuery for CloudDesk, a B2B SaaS company. Raw account, subscription, user and support ticket data is cleaned, joined and modelled into a star schema, with an SCD Type 2 snapshot and 41 annotated data tests.
 
 ## Project structure
