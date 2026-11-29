@@ -12,7 +12,7 @@ A three-layer ELT project built with dbt on Google BigQuery for CloudDesk, a B2B
 | `models/03_marts` | `fct_tickets`, `dim_account`, `dim_date` | Table | Fact table (grain: one ticket) and two dimensions, using `ref()` |
 | `snapshots` | `snap_subscriptions` | Snapshot | SCD Type 2 history of subscriptions |
 
-No table names are hardcoded: staging reads raw tables with `source()`, and every other model uses `ref()`.
+No table names are hardcoded: staging reads raw tables with `source()`, and every other model uses `ref()`. Every mart model and column is documented in `models/03_marts/_marts_models.yml` (view it with `dbt docs serve`).
 
 ## Data quality fixes in staging
 

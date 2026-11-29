@@ -7,8 +7,12 @@ models:
       - name: ticket_id
         data_tests:
           # UNIQUE: proves the join to accounts did not multiply rows (fan-out).
-          # If it failed, every metric built on fct_tickets would be inflated.
+          # WHAT BREAKS: a duplicated ticket would flow into fct_tickets, inflating every
+          # ticket count above 600 and skewing average resolution_hours.
           - unique
+          # NOT_NULL: the left join keeps every ticket, so a null here means a ticket lost its key
+          # during the join or date derivation.
+          # WHAT BREAKS: fct_tickets would contain a row that cannot be traced to a source ticket.
           - not_null
 
   - name: int_account_summary
@@ -17,6 +21,10 @@ models:
       - name: account_id
         data_tests:
           # UNIQUE: proves the subscription and user rollups kept one row per account.
-          # A fan-out here would duplicate accounts in dim_account.
+          # WHAT BREAKS: a fan-out here would duplicate accounts in dim_account, doubling their
+          # subscription_count, active_mrr and user_count in any total.
           - unique
+          # NOT_NULL: the rollups are built from accounts, so every row must carry its account key.
+          # WHAT BREAKS: a null account_id row in dim_account could never match fct_tickets,
+          # so its subscription and user totals would be unreachable from ticket reports.
           - not_null

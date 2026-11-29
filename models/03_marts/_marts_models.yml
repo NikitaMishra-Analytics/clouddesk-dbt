@@ -2,27 +2,36 @@ version: 2
 
 models:
   - name: fct_tickets
-    description: Fact table, one row per support ticket.
+    description: Fact table, one row per support ticket (600 rows). Joins to dim_account on account_id and to dim_date on opened_date_key and closed_date_key.
     columns:
       - name: ticket_id
+        description: Primary key; one row per support ticket.
         data_tests:
-          # UNIQUE + NOT_NULL: protects the fact table's grain (one row per ticket).
+          # UNIQUE: protects the fact table's grain (one row per ticket).
           # WHAT BREAKS: a duplicated ticket would push fct_tickets above 600 rows,
           # double-counting it in tickets-per-month totals via dim_date and pulling
           # average resolution_hours toward its value.
           - unique
+          # NOT_NULL: every fact row must be identifiable as a single ticket.
+          # WHAT BREAKS: a row with no ticket_id could not be traced to the source or
+          # de-duplicated, so ticket counts could include it without any key check failing.
           - not_null
       - name: account_id
+        description: Foreign key to dim_account.
         data_tests:
+          # NOT_NULL: every ticket is raised by an account.
+          # WHAT BREAKS: a ticket with no account_id would drop out of any report that joins
+          # fct_tickets to dim_account, under-counting tickets by industry and region.
           - not_null
           # RELATIONSHIPS: every fact row must find its account in dim_account.
-          # WHAT BREAKS: an inner join from fct_tickets to dim_account in BI would drop the
-          # ticket, so ticket counts by industry or region would fall below 600.
+          # WHAT BREAKS: an inner join from fct_tickets to dim_account would silently drop the
+          # orphan ticket, so ticket counts by industry or region would total less than 600.
           - relationships:
               arguments:
                 to: ref('dim_account')
                 field: account_id
       - name: opened_date_key
+        description: Foreign key to dim_date (YYYYMMDD) for the date the ticket was opened.
         data_tests:
           # NOT_NULL: the key comes from a safe_cast timestamp, so a malformed opened_at
           # becomes null silently, and the relationships test below ignores nulls.
@@ -30,12 +39,14 @@ models:
           # tickets-per-month totals would fall below 600 without any error.
           - not_null
           # RELATIONSHIPS: every non-null open date must exist in dim_date.
+          # WHAT BREAKS: a date outside the dim_date range would drop the ticket from
+          # opened-per-month and weekday reports.
           - relationships:
               arguments:
                 to: ref('dim_date')
                 field: date_key
       - name: closed_date_key
-        description: Null for open tickets.
+        description: Foreign key to dim_date (YYYYMMDD) for the close date; null for open tickets.
         data_tests:
           # RELATIONSHIPS: relationships tests skip nulls, so only real close dates are checked.
           # WHAT BREAKS: a close date past the end of dim_date would drop the ticket from
@@ -44,22 +55,93 @@ models:
               arguments:
                 to: ref('dim_date')
                 field: date_key
+      - name: opened_at
+        description: Timestamp when the ticket was opened.
+      - name: closed_at
+        description: Timestamp when the ticket was closed; null for the 170 open tickets.
+      - name: priority
+        description: Ticket priority, lower-cased (low, medium, high, urgent).
+      - name: category
+        description: Ticket category as recorded in the source system.
+      - name: ticket_status
+        description: Ticket status, lower-cased (open, closed, resolved).
+      - name: is_closed
+        description: True when the ticket has a close time.
+      - name: account_age_days_at_open
+        description: Days between the account's signup_date and the ticket's open date; negative for the 6 tickets opened before signup.
+      - name: is_onboarding_ticket
+        description: True when the ticket was opened within 0 to 90 days after the account signed up.
+      - name: resolution_hours
+        description: Hours from opened_at to closed_at; null for open tickets.
 
   - name: dim_account
-    description: Account dimension with subscription and user rollups, and a flag for accounts whose active MRR is incomplete.
+    description: Account dimension, one row per account (60 rows), with subscription and user rollups and a flag for accounts whose active MRR is incomplete.
     columns:
       - name: account_id
+        description: Primary key; one row per account.
         data_tests:
           # UNIQUE: a dimension must have one row per key.
           # WHAT BREAKS: joining fct_tickets to dim_account would duplicate that account's
           # tickets and double its active_mrr in revenue totals.
           - unique
+          # NOT_NULL: every account row needs a key for fct_tickets to join to.
+          # WHAT BREAKS: a null-key row could never be reached from fct_tickets, so its
+          # subscriptions, users and MRR would be missing from every ticket-based report.
           - not_null
+      - name: company_name
+        description: Company name of the account.
+      - name: industry
+        description: Industry of the account; 'Unknown' for the 4 accounts with no industry in the source.
+      - name: region
+        description: Sales region (NA = North America, EMEA, APAC, LATAM).
+      - name: signup_date
+        description: Date the account signed up.
+      - name: subscription_count
+        description: Number of subscriptions the account has ever had; 0 for the 21 accounts with none.
+      - name: active_subscription_count
+        description: Number of currently active subscriptions.
+      - name: active_mrr
+        description: Sum of known MRR across active subscriptions; excludes placeholder MRR, so check has_incomplete_mrr.
+      - name: active_seats
+        description: Sum of seats across active subscriptions.
+      - name: user_count
+        description: Number of users on the account.
+      - name: admin_user_count
+        description: Number of users with the admin role.
+      - name: active_unknown_mrr_count
+        description: Number of active subscriptions whose MRR was the 99999 placeholder and is therefore unknown.
+      - name: has_incomplete_mrr
+        description: True when active_mrr leaves out at least one active subscription with unknown MRR (12 accounts).
+      - name: is_active_customer
+        description: True when the account has at least one active subscription.
 
   - name: dim_date
-    description: Calendar dimension from the earliest account signup to the latest ticket date.
+    description: Calendar dimension, one row per day from the earliest account signup (2022-06-15) to the latest ticket date (2025-07-01), 1,113 rows.
     columns:
       - name: date_key
+        description: Primary key in YYYYMMDD format, matching fct_tickets.opened_date_key and closed_date_key.
         data_tests:
+          # UNIQUE: the spine must have exactly one row per day.
+          # WHAT BREAKS: a duplicated day would duplicate every ticket opened or closed on it
+          # when fct_tickets is joined to dim_date, inflating that day's and month's counts.
           - unique
+          # NOT_NULL: every calendar row needs a key for the fact table to join to.
+          # WHAT BREAKS: a null-key day could never match a ticket, leaving a gap in
+          # tickets-per-day reports.
           - not_null
+      - name: date_day
+        description: The calendar date.
+      - name: year
+        description: Calendar year.
+      - name: quarter
+        description: Calendar quarter (1 to 4).
+      - name: month
+        description: Month number (1 to 12).
+      - name: month_name
+        description: Month name, for example January.
+      - name: day_of_week
+        description: Day of week number (1 = Sunday, 7 = Saturday).
+      - name: day_name
+        description: Day name, for example Monday.
+      - name: is_weekend
+        description: True for Saturday and Sunday.

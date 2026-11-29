@@ -11,6 +11,9 @@ models:
           # tickets in fct_tickets, inflating the 600-row ticket count, and dim_account would
           # hold two rows for the account, doubling its active_mrr in any revenue total.
           - unique
+          # NOT_NULL: a null account_id cannot match any subscription, user or ticket.
+          # WHAT BREAKS: that account's row in dim_account would show zero subscriptions,
+          # users and MRR, and its tickets would fail the fct_tickets -> dim_account join.
           - not_null
       - name: region
         data_tests:
@@ -27,6 +30,9 @@ models:
     columns:
       - name: subscription_id
         data_tests:
+          # UNIQUE: subscription_id is the grain of this model and the unique key of snap_subscriptions.
+          # WHAT BREAKS: a duplicate would be counted twice in dim_account.subscription_count
+          # and active_mrr, and would make the snapshot's MERGE match two rows for one key.
           - unique
           # NOT_NULL: subscription_id is the unique key of snap_subscriptions.
           # WHAT BREAKS: a null key cannot be matched on later snapshot runs, so each run would
@@ -35,6 +41,9 @@ models:
           - not_null
       - name: account_id
         data_tests:
+          # NOT_NULL: every subscription must name the account that pays for it.
+          # WHAT BREAKS: a null account_id is dropped by the left join from accounts in
+          # int_account_summary, so its MRR silently disappears from dim_account.active_mrr.
           - not_null
           # RELATIONSHIPS: every subscription must belong to a real account.
           # WHAT BREAKS: int_account_summary rolls up from accounts with a left join, so an
@@ -45,9 +54,10 @@ models:
                 field: account_id
       - name: subscription_status
         data_tests:
-          # ACCEPTED_VALUES: raw status mixes active, Active and churned.
-          # WHAT BREAKS: int_account_summary sums MRR only where status = 'active', so a missed
-          # 'Active' row (20 in the raw data) would under-report active_mrr in dim_account.
+          # ACCEPTED_VALUES: staging already lower-cases status (fixing the 20 raw 'Active' rows),
+          # so this test catches a genuinely new status arriving from the source, such as 'paused'.
+          # WHAT BREAKS: int_account_summary counts MRR only where status = 'active', so a new
+          # status would be treated as inactive and its MRR dropped from dim_account.active_mrr.
           - accepted_values:
               arguments:
                 values: ['active', 'churned']
@@ -57,7 +67,13 @@ models:
     columns:
       - name: user_id
         data_tests:
+          # UNIQUE: user_id is the grain of this model.
+          # WHAT BREAKS: a duplicate user would be counted twice in dim_account.user_count
+          # and, if an admin, in dim_account.admin_user_count.
           - unique
+          # NOT_NULL: every user row must be identifiable.
+          # WHAT BREAKS: an unidentifiable user could not be de-duplicated, so user_count in
+          # dim_account could include the same person more than once without any test failing.
           - not_null
       - name: email
         data_tests:
@@ -65,10 +81,14 @@ models:
           # belong to two user records, even across accounts.
           # WHAT BREAKS: one person would be counted twice in dim_account.user_count.
           - unique
+          # NOT_NULL: a user without an email cannot log in or be contacted by support.
+          # WHAT BREAKS: dim_account.user_count would include users who cannot actually use
+          # the product, overstating each account's active user base.
           - not_null
       - name: account_id
         data_tests:
-          # RELATIONSHIPS: an orphan user is dropped by the left join from accounts in
+          # RELATIONSHIPS: every user must belong to a real account.
+          # WHAT BREAKS: an orphan user is dropped by the left join from accounts in
           # int_account_summary, under-counting dim_account.user_count.
           - relationships:
               arguments:
@@ -76,9 +96,10 @@ models:
                 field: account_id
       - name: user_role
         data_tests:
-          # ACCEPTED_VALUES: raw role mixes admin (75) and Admin (74).
-          # WHAT BREAKS: admin_user_count filters on 'admin', so dim_account.admin_user_count
-          # would miss the 74 'Admin' users if casing were not fixed.
+          # ACCEPTED_VALUES: staging already lower-cases role (fixing the 74 raw 'Admin' rows),
+          # so this test catches a genuinely new role arriving from the source, such as 'owner'.
+          # WHAT BREAKS: admin_user_count filters on 'admin', so users with a new admin-like
+          # role would be missing from dim_account.admin_user_count.
           - accepted_values:
               arguments:
                 values: ['admin', 'member', 'viewer']
@@ -88,29 +109,39 @@ models:
     columns:
       - name: ticket_id
         data_tests:
+          # UNIQUE: ticket_id is the grain of this model and of fct_tickets.
+          # WHAT BREAKS: a duplicate would flow into fct_tickets, pushing it above 600 rows and
+          # double-counting that ticket in every ticket count and average resolution time.
           - unique
+          # NOT_NULL: every ticket must be identifiable.
+          # WHAT BREAKS: a null ticket_id would also fail the fct_tickets grain tests, and the
+          # ticket could not be traced back to the source system.
           - not_null
       - name: account_id
         data_tests:
-          # RELATIONSHIPS: an orphan ticket keeps a null signup_date after the left join in
-          # int_tickets_enriched, so its is_onboarding_ticket flag in fct_tickets is wrong.
+          # RELATIONSHIPS: every ticket must belong to a real account.
+          # WHAT BREAKS: an orphan ticket keeps a null signup_date after the left join in
+          # int_tickets_enriched, so its account_age_days_at_open and is_onboarding_ticket in
+          # fct_tickets are null and the ticket drops out of onboarding counts.
           - relationships:
               arguments:
                 to: ref('stg_accounts')
                 field: account_id
       - name: priority
         data_tests:
-          # ACCEPTED_VALUES: raw priority mixes High, high and URGENT.
-          # WHAT BREAKS: counting fct_tickets by priority would split high and High into
-          # separate groups, under-reporting each priority's true ticket count.
+          # ACCEPTED_VALUES: staging already lower-cases priority (fixing High, URGENT and others),
+          # so this test catches a genuinely new priority arriving from the source, such as 'critical'.
+          # WHAT BREAKS: a new priority would form its own group when fct_tickets is counted by
+          # priority, splitting tickets that should be grouped with an existing level.
           - accepted_values:
               arguments:
                 values: ['low', 'medium', 'high', 'urgent']
       - name: ticket_status
         data_tests:
-          # ACCEPTED_VALUES: raw status mixes closed and Closed.
-          # WHAT BREAKS: an unexpected status would break the closed/resolved filter used by
-          # the not_null test on closed_at below, letting bad close times through.
+          # ACCEPTED_VALUES: staging already lower-cases status (fixing 'Closed'), so this test
+          # catches a genuinely new status arriving from the source, such as 'pending'.
+          # WHAT BREAKS: the not_null test on closed_at below runs only where status != 'open',
+          # so a new open-like status would wrongly require a close time and fail the build.
           - accepted_values:
               arguments:
                 values: ['open', 'closed', 'resolved']
